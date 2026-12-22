@@ -1,105 +1,93 @@
 # ponus
 
-ponus: point it at your TOML files, get a list of float map findings, nothing more.
+Cookie attribute checker tool: ponus reads saved response headers and grades every `Set-Cookie` line, using nothing outside the Go standard library.
 
-ponus - float map for TOML files, in Python
+ponus, a session cookie grader written in Go
 
+## Reading material
 
-## Documentation
+- USAGE.md lists each switch and return value
+- DESIGN.md records why grades use letters
+- FAQ.md covers disputes about individual grades
+- CHANGELOG.md notes behaviour that moved between releases
+- EXAMPLES.md holds header dumps beside their graded output
+- prebuilt binaries are attached to each release, and longer notes sit in the project wiki
 
-- [Usage guide](./USAGE.md): commands, flags and exit codes
-- [Design notes](./DESIGN.md): scope and the decisions behind the output format
-- [FAQ](./FAQ.md): common questions about float map
-- [Changelog](./CHANGELOG.md): what changed in each release
-- [Examples](./EXAMPLES.md): sample inputs and the reports they produce
-- [Releases](https://github.com/gomyx/ponus/releases) and [wiki](https://github.com/gomyx/ponus/wiki)
+## The reason it exists
 
-## Getting it
-
-```sh
-pip install git+https://github.com/gomyx/ponus
-```
-
-Single file, standard library only. Works on Python 3.10 or newer.
+A login cookie can look fine in the browser and still be exposed. The `__Host-` prefix only works if the cookie is `Secure`, has `Path=/` and names no `Domain`; break one condition and the browser silently throws the whole cookie away. Separately, leaving out `SameSite` hands the decision to each browser's default.
 
 ## Running it
 
 ```sh
-python -m ponus sample.toml
+ponus grade headers.txt
 ```
 
-From code:
+From a Go program:
 
-```python
-from main import run
-
-code = run(["--format ndjson", "sample.toml"])
-raise SystemExit(code)
+```go
+report, err := ponus.Grade(os.Stdin, ponus.Options{MinGrade: "B"})
+if err != nil {
+	log.Fatal(err)
+}
 ```
 
-Exit codes: 0 clean, 1 findings, 2 unreadable input.
+The process returns 0 when all cookies reach the required grade, 3 when at least one falls short, and 7 when the dump holds no parsable header.
 
-## Flags
+## Traps it looks for
 
-| Option | Effect |
+- `SameSite=None` without `Secure` is rejected outright by current browsers.
+- A cookie larger than 4096 bytes, name and value included, may be dropped without any message.
+- Setting `Domain=corp.internal` shares a session with every subdomain, including abandoned ones.
+- When both `Max-Age` and `Expires` appear, the former takes precedence.
+
+## Installing
+
+```sh
+go install ./cmd/ponus
+```
+
+Go 1.22 is the floor. The binary is static and about 3 MB.
+
+## Switches
+
+| Switch | Result |
 |---|---|
-| `--silent` | suppress output; rely on the exit code |
-| `--limit N` | inspect at most N tables |
-| `-` | read from stdin |
-| `--write` | save a repaired copy as <input>.fixed |
+| `--floor B` | lowest acceptable letter |
+| `--session sid,auth` | names to judge by the strict session rules |
+| `--table` | align columns for reading in a terminal |
+| `--har capture.har` | pull headers from a browser capture |
 
-## Motivation
+## Where it stops
 
-The short version: a table cannot be defined twice, even with the same keys. Also, dotted keys and table headers can define the same table in conflicting ways.
+It cannot tell whether a value is guessable or whether the server ever expires it.
 
-## What it catches
+## Sending fixes
 
-- Arrays of tables ([[x]]) and plain arrays look similar but behave differently.
-- Integers are 64-bit, so larger values must be strings.
-- Local date-times carry no offset and are easy to misread as UTC.
-- Inline tables cannot span multiple lines in TOML 1.0.
+A header line that received the wrong grade, pasted verbatim with the secret replaced by zeros, is the fastest route to a patch.
 
-## Questions
+## Notes on browser behaviour
 
-**Is the ordering deterministic?**
-Findings are ordered by position, then by rule name.
+`HttpOnly` hides a value from page scripts but not from the network. `Secure` keeps it off unencrypted connections. `Partitioned` gives an embedded third party a separate jar for each top level site. Browsers cap the number of cookies per domain at a few hundred and evict the oldest first. A deletion only works when name, path and domain all match those used at creation. Names beginning `__Secure-` demand the `Secure` attribute and nothing more.
 
-**How big can inputs be?**
-Inputs are processed table by table, so size is bounded by disk, not memory.
-
-**Why one file?**
-So it can be vendored into a repo and reviewed in a few minutes.
-
-
-## Helping out
-
-Patches with a fixture are easy to merge.
-
-## Notes on TOML files
-
-A table cannot be defined twice, even with the same keys. Dotted keys and table headers can define the same table in conflicting ways. Arrays of tables ([[x]]) and plain arrays look similar but behave differently. Integers are 64-bit, so larger values must be strings. Local date-times carry no offset and are easy to misread as UTC. Inline tables cannot span multiple lines in TOML 1.0.
-
-## Sample output
+## A graded dump
 
 ```
-ponus [note] table #1: a table cannot be defined twice, even with the same keys
-ponus [repair] table #2: dotted keys and table headers can define the same table in c
-ponus [note] table #3: arrays of tables ([[x]]) and plain arrays look similar but b
-ponus [note] table #4: integers are 64-bit, so larger values must be strings
-ponus [note] table #5: local date-times carry no offset and are easy to misread as 
-ponus [note] table #6: inline tables cannot span multiple lines in TOML 1.0
-ponus [note] table #7: a table cannot be defined twice, even with the same keys
-ponus [pass] table #8: dotted keys and table headers can define the same table in c
+A  __Host-sid     all protections present
+C  theme          no SameSite, readable by scripts
+F  auth           SameSite=None but not Secure
+B  cart           Domain widens scope to 14 hosts
+F  prefs          4210 bytes, over the size cap
 ```
 
-## Tests
+## How it is checked
 
-Each rule has a fixture under tests/ and an expected report; the runner diffs them exactly. A fixed bug gets a new fixture.
+Forty header dumps live in the `golden` folder with their graded output. A build fails if a single character differs, and each repaired misgrade adds one more dump.
 
-## Choices made
+## Decisions
 
-Flags only, no config file. Ambiguity is reported, never guessed. Output is ordered and reproducible.
+A grade is the lowest of the individual findings, never an average, because one missing flag is enough to lose a session. Names that look like sessions are only treated as such when you list them, so the grader does not guess. Graded lines are printed in the order received.
 
-## History
+## Releases so far
 
-- v0.1.0: initial tagged release.
+- 0.3.2: reads capture files and understands `Partitioned`.
